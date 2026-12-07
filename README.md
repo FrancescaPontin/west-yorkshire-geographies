@@ -2,7 +2,7 @@
 
 Interactive maps comparing the geographies used by services across West Yorkshire: census areas, local government, health (NHS), police and safety, Bradford Council layers, Bradford family hub catchments, and service locations (GP practices and branch surgeries, hospitals, urgent care, pharmacies, NHS dentists, care homes, schools, family hub sites, police stations).
 
-**View it:** https://francescapontin.github.io/west-yorkshire-geographies/
+**View it:** <a href="https://francescapontin.github.io/west-yorkshire-geographies/" target="_blank">https://francescapontin.github.io/west-yorkshire-geographies/</a>
 
 - `index.html`: the page (self-contained; open it in a browser).
 - `index.qmd`: the Quarto source. Render with `quarto render index.qmd` (Python with pandas and plotly).
