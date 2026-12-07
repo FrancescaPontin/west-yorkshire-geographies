@@ -161,11 +161,11 @@ def overview_link(item, url, m):
     """Landing page for a layer: the ONS Geoportal / Bradford hub dataset page, or the source's overview page."""
     if item and "6BsumkdKnml1ntNV" in url:                 # census 2021 boundaries: ONS alpha geoportal
         layer = url.rstrip("/").split("/")[-1]
-        return f"https://alpha-ons-geoportal.hub.arcgis.com/datasets/{item}_{layer}/about"
+        return f"https://alpha-ons-geoportal.hub.arcgis.com/datasets/{item}_{layer}/explore"
     if item and "Bradford" in (m.get("source") or "") or "bradford.gov.uk" in url:
-        return f"https://spatialdata-cbmdc.hub.arcgis.com/datasets/{item}/about" if item else url
+        return f"https://spatialdata-cbmdc.hub.arcgis.com/datasets/{item}/explore" if item else url
     if item:
-        return f"https://geoportal.statistics.gov.uk/datasets/{item}/about"
+        return f"https://geoportal.statistics.gov.uk/datasets/{item}/explore"
     for key, page in OVERVIEW.items():
         if key in url:
             return page
