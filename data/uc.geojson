@@ -1,0 +1,10 @@
+{
+"type": "FeatureCollection",
+"name": "uc",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"features": [
+{ "type": "Feature", "properties": { "code": "Y05404", "name": "Shakespeare Wic", "detail": "LS9 7TA", "district": "Leeds", "label_lon": -1.5252, "label_lat": 53.80211 }, "geometry": { "type": "Point", "coordinates": [ -1.5252, 53.80211 ] } },
+{ "type": "Feature", "properties": { "code": "Y02509", "name": "Lcd Wakefield Wic", "detail": "WF1 2SN", "district": "Wakefield", "label_lon": -1.50241, "label_lat": 53.68381 }, "geometry": { "type": "Point", "coordinates": [ -1.50241, 53.68381 ] } },
+{ "type": "Feature", "properties": { "code": "RAE31", "name": "Urgent Care Centre", "detail": "BD9 6RJ", "district": "Bradford", "label_lon": -1.7947, "label_lat": 53.80599 }, "geometry": { "type": "Point", "coordinates": [ -1.7947, 53.80599 ] } }
+]
+}

@@ -1,0 +1,430 @@
+---
+title: "West Yorkshire geographies"
+format:
+  html:
+    page-layout: full
+    embed-resources: true
+jupyter: python3
+execute:
+  warning: false
+---
+
+Compare the boundaries that different services use across West Yorkshire: census areas, local government, health, police and safety, and Bradford Council layers, including the calculated Bradford family hub catchments. Service locations (GP practices and branch surgeries, hospitals, urgent care, pharmacies, NHS dentists, care homes, schools, family hub sites and police stations) can be shown on top. Each layer is the **most recent** boundary of its geography.
+
+```{python}
+#| echo: false
+import base64, json, math
+import pandas as pd
+import plotly.graph_objects as go
+from IPython.display import HTML, display
+
+# =============================================================================
+# 1. CONFIG
+# =============================================================================
+# Layers are prepared by ../make_geography_layers.py (latest vintage of each geography,
+# simplified, tagged with district) and ../fetch_service_points.py (GP practices, hospitals).
+DATA = "data"          # made by scripts/make_geography_layers.py (run in the source project)
+
+# Basemap: OpenStreetMap tiles shown in greyscale (raster-saturation -1) so coloured boundaries stand out.
+# The glyphs URL lets area names be written on the map.
+TILES = {
+    "version": 8,
+    "glyphs": "https://fonts.openmaptiles.org/{fontstack}/{range}.pbf",
+    "sources": {"osm": {"type": "raster", "tileSize": 256,
+                        "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+                        "attribution": "© OpenStreetMap contributors"}},
+    "layers": [{"id": "osm", "type": "raster", "source": "osm",
+                "paint": {"raster-saturation": -1, "raster-contrast": -0.15, "raster-brightness-min": 0.1}}],
+}
+
+# Layers switched on when the page opens (the rest are listed in the legend – click to add)
+START_ON = ["lad", "sicbl", "hosp"]          # "hosp" = every hospital category + emergency-role labels
+START_CHAIN = "Census: OA → LSOA → MSOA → district"
+
+# One colour per geography, from colourblind-safe sets (Okabe-Ito and Paul Tol's palettes).
+# Boundary lines and points are drawn in it, and the legend shows it.
+COLOUR = {
+    # census
+    "oa": "#BBBBBB", "lsoa": "#0072B2", "msoa": "#56B4E9", "bua": "#999933", "ttwa": "#DDCC77",
+    # local government
+    "ward": "#AA4499", "lad": "#000000", "par": "#CC79A7", "cauth": "#555555", "pcon": "#882255", "rgn": "#332288",
+    # health
+    "sicbl": "#D55E00", "icb": "#E69F00", "ccg": "#CC6677", "cal": "#994455", "nhser": "#EE7733",
+    # police & safety
+    "pnb": "#009E73", "csp": "#44AA99", "pfa": "#117733", "fra": "#EE3377",
+    # Bradford local
+    "caz": "#225555", "smoke": "#AAAA00", "fhub": "#009988",
+    # service locations
+    "gp": "#004488", "gpbr": "#6699CC", "hosp": "#CC3311", "uc": "#EE6677", "pharm": "#228833",
+    "dent": "#AA3377", "care": "#CCBB44", "schools": "#DDAA33", "fhsite": "#005F56", "police": "#222255",
+}
+# Line width grows with the size of the units, so coarse boundaries stand out over fine ones
+WIDTH = {"oa": 0.7, "lsoa": 1.1, "msoa": 1.8, "ward": 2.0, "par": 1.5, "bua": 1.5, "pnb": 2.2,
+         "smoke": 1.5, "caz": 3.0, "pcon": 2.2, "ccg": 2.6, "csp": 3.0, "sicbl": 3.2, "lad": 3.6, "fhub": 3.4}
+WIDTH_DEFAULT = 4.0
+# Fine layers are solid; coarser layers are drawn DASHED on top (dash, gap in metres), so where two
+# boundaries run along the same line both colours show. Dash starts are staggered per layer.
+SOLID = {"oa", "lsoa", "msoa", "bua", "par", "smoke", "caz"}
+DASH = {"ward": (450, 300), "pnb": (450, 300), "pcon": (700, 450), "fhub": (700, 450)}
+DASH_DEFAULT = (1200, 800)
+POINT_SIZE = {"gp": 8, "gpbr": 6, "hosp": 12, "uc": 11, "pharm": 6, "dent": 6, "care": 6,
+              "schools": 6, "fhsite": 10, "police": 11}
+# Hover: geography type (trace name), area name, its ID (where it is a real identifier) and other details
+ID_LABEL = {"schools": "URN", "gp": "ODS code", "gpbr": "ODS code", "hosp": "ODS code", "uc": "ODS code",
+            "pharm": "ODS code", "dent": "ODS code", "care": "ODS code", "pnb": "Neighbourhood ID"}
+NO_ID = {"caz", "smoke", "fhub", "fhsite", "police"}       # codes here are internal row numbers, names or postcodes
+DETAIL_LABEL = {"fhub": "Postcodes in catchment: ", "hosp": "Trust: ", "schools": "Phase: ", "fhsite": "Service: ",
+                "police": "Neighbourhood team: ", "gp": "Postcode: ", "gpbr": "Postcode: ", "uc": "Postcode: ",
+                "pharm": "Postcode: ", "dent": "Postcode: ", "care": "Postcode: "}
+# Hospitals: same colour; large circles = 24/7 A&E (major trauma centre, trauma unit or other type 1 A&E),
+# small circles = no A&E. Trust type and site type are in the hover. MTC / TU / UTC labels sit beside sites.
+HOSP_AE_LABELS = {"MTC", "TU", "A&E"}
+HOSP_SIZE = {True: 17, False: 8}
+ROLE_LABEL_SIZE = {"MTC": 15, "TU": 13, "UTC": 11}
+LABEL_MAX = 10                       # write area names on the map if a layer has this many areas or fewer
+STACK_W = [1.0, 2.2, 3.4, 4.6]
+
+# Geographies DESIGNED to nest exactly: (smaller, larger) building blocks, from ONS / NHS / police
+# hierarchy rules. Pairs implied through a chain (e.g. OA in district) are added below; everything
+# else (wards in constituencies, LSOAs in built-up areas, family hub catchments...) is not shown.
+DESIGNED = [("oa", "lsoa"), ("lsoa", "msoa"), ("msoa", "lad"),           # census: built from OAs
+            ("ward", "lad"), ("par", "lad"), ("lad", "cauth"), ("cauth", "rgn"),
+            ("lad", "sicbl"), ("sicbl", "icb"), ("icb", "nhser"), ("rgn", "nhser"),   # NHS: built from districts
+            ("lad", "ccg"), ("ccg", "icb"), ("sicbl", "cal"),
+            ("pnb", "csp"), ("lad", "csp"), ("csp", "pfa"), ("lad", "fra")]  # police / fire: built from districts       # line width by level on the stacking map (finest -> coarsest)
+
+# Zoom menu: name -> (lat, lon, zoom)
+VIEWS = {"West Yorkshire": (53.74, -1.70, 8.4), "Bradford": (53.84, -1.84, 9.6),
+         "Calderdale": (53.72, -1.97, 9.8), "Kirklees": (53.63, -1.73, 9.8),
+         "Leeds": (53.81, -1.51, 9.5), "Wakefield": (53.66, -1.42, 9.8)}
+
+INK = "#3d3d3a"
+
+# =============================================================================
+# 2. DATA AND TRACE HELPERS
+# =============================================================================
+layers = pd.read_csv(f"{DATA}/layers.csv").set_index("id")
+chains = {r.chain: r.layers.split("|") for r in pd.read_csv(f"{DATA}/chains.csv").itertuples()}
+nest = pd.read_csv(f"{DATA}/nesting.csv")
+geo = {i: json.load(open(f"{DATA}/{i}.geojson")) for i in layers.index}
+poly = sorted([i for i in layers.index if not layers.loc[i, "points"]], key=lambda i: -layers.loc[i, "units"])
+pts = [i for i in ["care", "schools", "pharm", "dent", "gpbr", "gp", "fhsite", "police", "uc", "hosp"] if i in layers.index]
+
+def label(i):
+    r = layers.loc[i]
+    return f"{r.label} ({r.vintage})"
+
+def rings(geom):
+    """Outer and inner rings of a (Multi)Polygon as coordinate lists."""
+    polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+    return [ring for poly in polys for ring in poly]
+
+def dashes(ring, dash, gap, offset):
+    """Cut a ring into dashes `dash` m long with `gap` m gaps; returns a list of point lists."""
+    kx = 111320 * math.cos(math.radians(ring[0][1])); ky = 110540
+    period, out, cur = dash + gap, [], []
+    pos = offset % period
+    for (x0, y0), (x1, y1) in zip(ring[:-1], ring[1:]):
+        seg = math.hypot((x1 - x0) * kx, (y1 - y0) * ky)
+        t = 0.0
+        while t < seg:
+            on = pos < dash
+            step = min(seg - t, (dash - pos) if on else (period - pos))
+            a = (x0 + (x1 - x0) * t / seg, y0 + (y1 - y0) * t / seg) if seg else (x0, y0)
+            t += step; pos += step
+            b = (x0 + (x1 - x0) * t / seg, y0 + (y1 - y0) * t / seg) if seg else (x1, y1)
+            if on:
+                if not cur: cur = [a]
+                cur.append(b)
+            if pos >= dash and cur:
+                out.append(cur); cur = []
+            if pos >= period:
+                pos -= period
+    if cur: out.append(cur)
+    return out
+
+def hover_text(i, p):
+    """Area / site details under the geography type (the trace name is added by the hovertemplate)."""
+    lines = []
+    if p.get("name") and p["name"] != layers.loc[i, "label"]:
+        lines.append(p["name"])
+    if i not in NO_ID and p.get("code"):
+        lines.append(f"{ID_LABEL.get(i, 'Code')}: {p['code']}")
+    if p.get("detail"):
+        lines.append(f"{DETAIL_LABEL.get(i, '')}{p['detail']}")
+    dist = (p.get("district") or "").replace("|", ", ")
+    if dist:
+        lines.append(("Districts: " if "," in dist else "District: ") + dist)
+    return "<br>".join(lines)
+
+_cache = {}
+def trace(i, **kw):
+    """Scattermapbox trace for layer i: points, or boundary lines (dashed for coarse layers)
+    plus one invisible anchor per area that carries its name and hover text."""
+    r = layers.loc[i]; feats = geo[i]["features"]
+    common = dict(name=label(i), legendgroup=r.group, legendgrouptitle_text=r.group,
+                  hovertemplate="<b>%{fullData.name}</b><br>%{hovertext}<extra></extra>")
+    common.update(kw)
+    if i == "hosp":
+        return hospital_traces(feats, common)
+    if r.points:
+        return go.Scattermapbox(
+            lon=[f["geometry"]["coordinates"][0] for f in feats],
+            lat=[f["geometry"]["coordinates"][1] for f in feats],
+            mode="markers", marker=dict(size=POINT_SIZE.get(i, 7), color=COLOUR[i], opacity=0.9),
+            hovertext=[hover_text(i, f["properties"]) for f in feats], **common)
+    if i not in _cache:
+        lon, lat, htxt = [], [], []
+        dash, gap = DASH.get(i, DASH_DEFAULT)
+        offset = (poly.index(i) * 0.37 * (dash + gap)) if i not in SOLID else 0
+        for f in feats:
+            h = f["properties"]["name"]
+            for ring in rings(f["geometry"]):
+                parts = [ring] if i in SOLID else dashes(ring, dash, gap, offset)
+                for part in parts:
+                    lon += [c[0] for c in part] + [None]
+                    lat += [c[1] for c in part] + [None]
+                    htxt += [h] * len(part) + [None]
+        n_line = len(lon)
+        for f in feats:
+            p = f["properties"]
+            lon += [p["label_lon"], None]; lat += [p["label_lat"], None]
+            htxt += [hover_text(i, p), None]
+        show = len(feats) <= LABEL_MAX
+        text = ([""] * n_line + [x for f in feats for x in (f["properties"]["name"], "")]) if show else None
+        _cache[i] = (lon, lat, htxt, text, [0] * len(lon))
+    lon, lat, htxt, text, size = _cache[i]
+    return go.Scattermapbox(
+        lon=lon, lat=lat, mode="lines+markers+text" if text else "lines+markers",
+        line=dict(color=COLOUR[i], width=WIDTH.get(i, WIDTH_DEFAULT)),
+        marker=dict(size=size, color=COLOUR[i]), text=text, textposition="middle center",
+        textfont=dict(size=13, color=COLOUR[i]), hovertext=htxt, **common)
+
+def hosp_hover(p):
+    lines = [p["name"], f"Site code: {p['code']}"]
+    if p.get("trust_code"):
+        lines.append(f"Trust: {p['trust']} ({p['trust_code']})")
+    lines += [f"Trust type (ERIC): {p['trust_type']}", f"Site type: {p['site_type']}"]
+    if p.get("emergency"):
+        lines.append(f"<b>Emergency role: {p['emergency']}</b>")
+    else:
+        lines.append("No A&E")
+    lines.append(f"Postcode: {p['postcode']} · District: {p['district']}")
+    return "<br>".join(lines)
+
+def hospital_traces(feats, common):
+    """Two traces (with / without A&E), each its own legend entry, plus labels for emergency roles."""
+    out = []
+    for has_ae, name in [(True, "Hospitals with 24/7 A&E (large ●)"), (False, "Hospitals without A&E (small ●)")]:
+        fs = [f for f in feats if (f["properties"].get("label") in HOSP_AE_LABELS) == has_ae]
+        out.append(go.Scattermapbox(
+            lon=[f["geometry"]["coordinates"][0] for f in fs], lat=[f["geometry"]["coordinates"][1] for f in fs],
+            mode="markers", marker=dict(size=HOSP_SIZE[has_ae], color=COLOUR["hosp"], opacity=0.95 if has_ae else 0.8),
+            hovertext=[hosp_hover(f["properties"]) for f in fs], **{**common, "name": name}))
+    for lab, size in ROLE_LABEL_SIZE.items():
+        fs = [f for f in feats if f["properties"].get("label") == lab]
+        if fs:
+            out.append(go.Scattermapbox(
+                lon=[f["geometry"]["coordinates"][0] for f in fs], lat=[f["geometry"]["coordinates"][1] for f in fs],
+                mode="text", text=[f"    {lab}" for f in fs], textposition="middle right",
+                textfont=dict(size=size, color=COLOUR["hosp"]), hovertext=[hosp_hover(f["properties"]) for f in fs],
+                **{**common, "name": f"Hospital role label: {lab}"}))
+    return out
+
+zoom_buttons = [dict(label=v, method="relayout",
+                     args=[{"mapbox.center": dict(lat=c[0], lon=c[1]), "mapbox.zoom": c[2]}])
+                for v, c in VIEWS.items()]
+
+def map_layout(fig, view, menus, notes, height):
+    lat0, lon0, z0 = VIEWS[view]
+    fig.update_layout(
+        mapbox=dict(style=TILES, center=dict(lat=lat0, lon=lon0), zoom=z0),
+        height=height, margin=dict(l=10, r=10, t=90, b=10), font=dict(color=INK),
+        legend=dict(groupclick="toggleitem", itemsizing="constant", x=1.01, xanchor="left", y=1,
+                    yanchor="top", bgcolor="rgba(255,255,255,0.9)", font=dict(size=11), tracegroupgap=8),
+        updatemenus=menus, annotations=notes)
+```
+
+## Map of service geographies
+
+**Click names in the legend** to switch layers on or off; you can show as many as you like at once. Each geography has its own boundary colour (a colourblind-friendly palette), as shown in the legend. Coarser boundaries are dashed, so where two boundaries run along the same line both colours show. Area names are written on the map for layers with 10 or fewer areas. Hover over a boundary or point to see what it is. Use **Show** for preset combinations and **Zoom to** to focus on a district.
+
+```{python}
+#| echo: false
+# =============================================================================
+# 3. MAP  one trace per layer, drawn finest-first so coarse boundaries sit on top
+# =============================================================================
+order = poly + pts
+fig, tkeys = go.Figure(), []          # tkeys: the layer id of each trace (hospitals have several)
+for i in order:
+    ts = trace(i, visible=True if i in START_ON else "legendonly")
+    for t_ in (ts if isinstance(ts, list) else [ts]):
+        fig.add_trace(t_); tkeys.append(i)
+
+def visible_for(ids):
+    return [True if i in ids else "legendonly" for i in tkeys]
+
+PRESETS = {"Start view: districts, health places, hospitals": START_ON,
+           "Bradford family hubs: catchments, sites, wards": ["fhub", "fhsite", "ward"],
+           "Health services: GPs, pharmacies, dentists, urgent care, hospitals": ["lad", "gp", "gpbr", "pharm", "dent", "uc", "hosp"],
+           "Health and care: places, GPs, hospitals, care homes": ["sicbl", "gp", "hosp", "care"],
+           "Police & safety: neighbourhoods, CSPs, stations": ["pnb", "csp", "pfa", "police"],
+           "All service locations + districts": ["lad"] + pts,
+           "Clear all": []}
+preset_buttons = [dict(label=k, method="restyle", args=[{"visible": visible_for(v)}]) for k, v in PRESETS.items()]
+map_layout(fig, "West Yorkshire", height=820,
+    menus=[dict(buttons=preset_buttons, active=0, x=0.0, xanchor="left", y=1.07, yanchor="middle", direction="down"),
+           dict(buttons=zoom_buttons, active=0, x=0.62, xanchor="left", y=1.07, yanchor="middle", direction="down")],
+    notes=[dict(text="<b>Show</b>", x=0.0, y=1.13, xref="paper", yref="paper", xanchor="left", showarrow=False),
+           dict(text="<b>Zoom to</b>", x=0.62, y=1.13, xref="paper", yref="paper", xanchor="left", showarrow=False)])
+fig.update_layout(legend_title_text="<b>Layers</b> (click to show / hide)")
+fig.show(config={"scrollZoom": True})
+```
+
+## Stacking geographies
+
+Small areas are built to **stack** inside larger ones: Output Areas make up LSOAs, LSOAs make up MSOAs, and MSOAs make up local authority districts. Service geographies are mostly built from these blocks too. Only geographies **designed to nest exactly** are stacked here. Pick a chain to see its levels drawn on top of each other, finest (thin line) to coarsest (thick dashed line), and zoom in to check the fit.
+
+```{python}
+#| echo: false
+# =============================================================================
+# 4. STACKING MAP  one trace per layer used in any chain; the chain menu shows that chain's
+#    layers and sets their line width by level (finest -> coarsest)
+# =============================================================================
+stack_ids = [i for i in poly if any(i in c for c in chains.values())]
+
+def chain_style(chain):
+    ids = [i for i in chains[chain] if i in layers.index]
+    return {"visible": [i in ids for i in stack_ids],
+            "line.width": [STACK_W[min(ids.index(i), 3)] if i in ids else 1 for i in stack_ids]}
+
+s0 = chain_style(START_CHAIN)
+sfig = go.Figure([trace(i, visible=v, line_width=w, legendgroup=None, legendgrouptitle_text=None)
+                  for i, v, w in zip(stack_ids, s0["visible"], s0["line.width"])])
+chain_buttons = [dict(label=c, method="restyle", args=[chain_style(c)]) for c in chains]
+map_layout(sfig, "Bradford", height=760,
+    menus=[dict(buttons=chain_buttons, active=list(chains).index(START_CHAIN), x=0.0, xanchor="left",
+                y=1.07, yanchor="middle", direction="down"),
+           dict(buttons=zoom_buttons, active=1, x=0.62, xanchor="left", y=1.07, yanchor="middle", direction="down")],
+    notes=[dict(text="<b>Stacking chain</b>", x=0.0, y=1.13, xref="paper", yref="paper", xanchor="left", showarrow=False),
+           dict(text="<b>Zoom to</b>", x=0.62, y=1.13, xref="paper", yref="paper", xanchor="left", showarrow=False)])
+sfig.update_layout(legend_title_text="<b>Levels in this chain</b>")
+sfig.show(config={"scrollZoom": True})
+```
+
+### How well do the geographies nest?
+
+Only pairs of geographies that are **designed to nest exactly** are shown: smaller areas that are the official building blocks of the larger one, directly or through a chain (for example OA → LSOA → MSOA → district, or district → Sub-ICB → ICB → NHS region). Each cell shows the **% of units in the row geography that sit within a single unit of the column geography**, counting a unit as inside when at least 95% of its area is (the web boundaries are generalised separately, so edges differ slightly). Blank cells are pairs that are not designed to nest, such as wards and constituencies. Only the parts inside West Yorkshire are compared.
+
+```{python}
+#| echo: false
+# =============================================================================
+# 5. NESTING MATRIX  rows = smaller geography (A), columns = larger geography (B);
+#    only pairs designed to nest (DESIGNED plus the pairs it implies through a chain)
+# =============================================================================
+parents = {}
+for a, b in DESIGNED:
+    parents.setdefault(a, set()).add(b)
+def above(a):
+    out = set()
+    for b in parents.get(a, ()):
+        out |= {b} | above(b)
+    return out
+designed_pairs = {(a, b) for a in parents for b in above(a)
+                  if a in layers.index and b in layers.index}
+by_units = lambda ids: sorted(ids, key=lambda i: -layers.loc[i, "units"])
+rows = by_units({a for a, _ in designed_pairs})
+cols = by_units({b for _, b in designed_pairs})
+names = {i: f"{layers.loc[i, 'label']} ({layers.loc[i, 'vintage']})" for i in set(rows) | set(cols)}
+M = nest.pivot(index="a", columns="b", values="pct_nested").reindex(index=rows, columns=cols)
+F = nest.pivot(index="a", columns="b", values="median_best_fit").reindex(index=rows, columns=cols)
+M = M.where(pd.DataFrame([[(a, b) in designed_pairs for b in cols] for a in rows], index=rows, columns=cols))
+U = layers["units"]
+txt = [[("" if pd.isna(M.loc[a, b]) else f"{M.loc[a, b]:.0f}") for b in cols] for a in rows]
+hov = [[("Not designed to nest" if pd.isna(M.loc[a, b]) else
+         f"<b>{M.loc[a, b]:.1f}%</b> of {layers.loc[a,'label']} ({U[a]:,}) sit within one "
+         f"{layers.loc[b,'label']} unit ({U[b]:,} units)<br>Median best fit: {F.loc[a, b]:.1f}% of area")
+        for b in cols] for a in rows]
+tick = lambda i: f"<span style='color:{COLOUR[i]}'>■</span> {names[i]}"
+hfig = go.Figure(go.Heatmap(
+    z=M.values, x=[tick(i) for i in cols], y=[tick(i) for i in rows], text=txt, texttemplate="%{text}",
+    textfont=dict(size=11), customdata=hov, hovertemplate="%{customdata}<extra></extra>",
+    colorscale=[[0, "#f4f3ef"], [0.5, "#86b6ef"], [0.95, "#2a78d6"], [1, "#0d366b"]], zmin=0, zmax=100,
+    colorbar=dict(title="% nested", thickness=12), xgap=1, ygap=1))
+hfig.update_layout(height=640, margin=dict(l=10, r=10, t=30, b=10), font=dict(color=INK),
+                   xaxis=dict(title="…sits within one unit of (larger geography)", side="top", tickangle=-45),
+                   yaxis=dict(title="Units of (smaller geography)…", autorange="reversed"),
+                   plot_bgcolor="#f4f3ef")
+hfig.show()
+```
+
+```{python}
+#| echo: false
+# =============================================================================
+# 6. DOWNLOAD – layer list, nesting table and service points, embedded so the shared HTML works offline
+# =============================================================================
+lt = layers.reset_index()[["id", "group", "label", "vintage", "units", "units_beyond_wy",
+                           "area_in_wy_km2", "note", "source_file"]]
+nt = nest[[(a, b) in designed_pairs for a, b in zip(nest["a"], nest["b"])]]
+nt = nt.assign(a_label=nest["a"].map(lambda i: names.get(i, i)), b_label=nest["b"].map(lambda i: names.get(i, i)))
+pt = pd.DataFrame([dict(layer=layers.loc[i, "label"], **{k: v for k, v in f["properties"].items()},
+                        lon=f["geometry"]["coordinates"][0], lat=f["geometry"]["coordinates"][1])
+                   for i in pts for f in geo[i]["features"]])
+def btn(df, fname, text):
+    b64 = base64.b64encode(df.to_csv(index=False).encode()).decode()
+    return (f'<a class="btn btn-primary me-2 mb-2" download="{fname}" '
+            f'href="data:text/csv;base64,{b64}">{text}</a>')
+HTML(btn(lt, "west_yorkshire_geography_layers.csv", "Download the layer list (CSV)")
+     + btn(nt, "west_yorkshire_geography_nesting.csv", "Download the nesting table (CSV)")
+     + btn(pt, "west_yorkshire_service_locations.csv", "Download service locations (CSV)"))
+```
+
+::: {.callout-note collapse="true"}
+## Notes on the data
+- Boundaries come from the ONS Open Geography Portal (generalised, clipped versions), data.police.uk and Bradford Council open data. They were downloaded on 7 December 2026 and filtered to West Yorkshire. Shapes are simplified further for the web (5–80 m), so don't use these maps for exact address-level work. Basemap © OpenStreetMap contributors, shown in greyscale.
+- **GP practices**: active GP practices from the NHS England Organisation Data Service (ORD API, role "GP practice"), placed at the postcode centroid of the main site using the ONS postcode lookup (NSPL, Aug 2026). Branch surgeries are not included.
+- **Hospitals**: NHS sites come from ERIC 2024/25 (NHS England's estates return), for the West Yorkshire trusts' hospitals and inpatient units. ERIC gives the owning trust, its **trust type** (Acute – Teaching / Large / Small, Mental Health and Learning Disability, Community, Care Trust: the classification explained by the [Bennett Institute](https://www.bennett.ox.ac.uk/blog/2026/04/understanding-nhs-trust-types/)) and the site type. Large circles are hospitals with a 24/7 consultant-led A&E; small circles have no A&E. Trust type and site type are shown in the hover. Labels show emergency roles from the West Yorkshire Major Trauma Network and trust A&E pages, checked Dec 2026: **MTC** major trauma centre (Leeds General Infirmary, adults and children), **TU** trauma unit, (other sites with A&E: St James's, Calderdale Royal and Dewsbury), **UTC** urgent treatment centre at a hospital site. Dewsbury's formal A&E type was not confirmed; its highest-acuity patients go to Pinderfields.
+- **GP branch surgeries, community pharmacies, NHS dental practices, care homes**: active organisations in the NHS ODS register (roles BRANCH SURGERY, PHARMACY, GENERAL DENTAL PRACTICE and CARE HOME), placed at their postcode centroid. Dental practices are NHS contracts only. Care homes come from ODS (sourced from CQC registrations) and have no bed numbers or ratings; the CQC API needs a subscription key.
+- **Urgent care / walk-in**: ODS walk-in centres plus West Yorkshire trust sites named urgent treatment, urgent care, walk-in or minor injuries. ODS lists only a few, so this layer is **incomplete**; emergency departments are on the hospitals layer.
+- **Police stations**: the station / contact location published for each West Yorkshire Police neighbourhood team on data.police.uk (19 sites), placed by postcode.
+- **Schools**: open establishments from DfE Get Information About Schools (7 Dec 2026), all types.
+- **Bradford family hubs**: the 4 catchments are **calculated, not official**: a tessellation of 208 postcode samples checked against Bradford Council's postcode tool (generated 24 Nov 2026; about 83–85% accurate near the edges between hubs, and they spill slightly beyond the district edge). Use the council's postcode checker for a definitive lookup. Sites are the 32 family hub and wider service delivery locations listed on the council website.
+- Each layer is the **latest vintage** of its geography (shown in brackets in the legend and in the table below). Older vintages are kept in the source project.
+- Larger units are kept whole, so some extend beyond West Yorkshire. For example, the West Yorkshire ICB and the Bradford District & Craven Sub-ICB include Craven (North Yorkshire), and the region and NHS England region cover much more. GP practices and hospitals include Craven, matching the Bradford District & Craven health footprint. The nesting matrix compares only the parts inside West Yorkshire.
+- Nesting is shown only for geographies designed to nest exactly (see `DESIGNED` in this page's code). It uses generalised boundaries, so a unit counts as "within" when at least 95% of its area is.
+- To add or update layers, add the boundary files, edit `LAYERS` / `CHAINS` in `scripts/make_geography_layers.py`, run it (and `scripts/fetch_service_points.py` for new service locations) in the source project, copy its output into `data/`, then re-render.
+:::
+
+## Layers and sources
+
+Every layer on this page, with the date the boundary refers to, when the source was published and last updated, and a link to the original file.
+
+```{python}
+#| echo: false
+# =============================================================================
+# 7. SOURCE TABLE  publication / update dates come from the ArcGIS item (ONS, Bradford Council);
+#    extracts from APIs (NHS ODS, data.police.uk, DfE GIAS) show the download date instead
+# =============================================================================
+def swatch(i):
+    if layers.loc[i, "points"]:
+        return f"<span style='display:inline-block;width:11px;height:11px;border-radius:50%;background:{COLOUR[i]}'></span>"
+    return (f"<span style='display:inline-block;width:24px;height:0;border-top:3px "
+            f"{'solid' if i in SOLID else 'dashed'} {COLOUR[i]};vertical-align:middle'></span>")
+
+src = layers.reset_index().fillna("")
+src["order"] = src["id"].map({i: k for k, i in enumerate(poly + pts)})
+src = src.sort_values(["group", "order"])
+tab = pd.DataFrame({
+    "Key": src["id"].map(swatch),
+    "Service": src["group"],
+    "Layer": src["label"],
+    "Boundary / data date": src["vintage"],
+    "Published": src["published"],
+    "Last updated": src["updated"],
+    "Units / sites": src["units"].map("{:,}".format),
+    "Source": src["source"],
+    "Original file": [f"<a href='{u}' target='_blank'>{t or 'link'}</a>" if u else ""
+                      for u, t in zip(src["link"], src["original_title"])],
+})
+display(HTML(tab.to_html(index=False, escape=False, classes="table table-sm table-striped", border=0)))
+```

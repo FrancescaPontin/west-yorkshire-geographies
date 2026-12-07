@@ -1,0 +1,5 @@
+chain,layers
+Census: OA → LSOA → MSOA → district,oa|lsoa|msoa|lad
+Council: ward → district → combined authority → region,ward|lad|cauth|rgn
+Health: LSOA → Sub-ICB → ICB → NHS region,lsoa|sicbl|icb|nhser
+Police: neighbourhood → CSP → force area,pnb|csp|pfa
