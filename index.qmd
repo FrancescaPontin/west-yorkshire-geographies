@@ -43,7 +43,7 @@ TILES = {
 }
 
 # Layers switched on when the page opens (the rest are listed in the legend – click to add)
-START_ON = ["lad", "sicbl", "hosp"]          # "hosp" = every hospital category + emergency-role labels
+START_ON = ["lad", "sicbl", "hosp"]          # "hosp" = hospitals with and without A&E
 START_CHAIN = "Census: OA → LSOA → MSOA → district"
 
 # One colour per geography, from colourblind-safe sets (Okabe-Ito and Paul Tol's palettes).
@@ -82,10 +82,9 @@ DETAIL_LABEL = {"fhub": "Postcodes in catchment: ", "hosp": "Trust: ", "schools"
                 "police": "Neighbourhood team: ", "gp": "Postcode: ", "gpbr": "Postcode: ", "uc": "Postcode: ",
                 "pharm": "Postcode: ", "dent": "Postcode: ", "care": "Postcode: "}
 # Hospitals: same colour; large circles = 24/7 A&E (major trauma centre, trauma unit or other type 1 A&E),
-# small circles = no A&E. Trust type and site type are in the hover. MTC / TU / UTC labels sit beside sites.
+# small circles = no A&E. Trust type, site type and emergency role are in the hover.
 HOSP_AE_LABELS = {"MTC", "TU", "A&E"}
 HOSP_SIZE = {True: 17, False: 8}
-ROLE_LABEL_SIZE = {"MTC": 15, "TU": 13, "UTC": 11}
 LABEL_MAX = 10                       # write area names on the map if a layer has this many areas or fewer
 STACK_W = [1.0, 2.2, 3.4, 4.6]
 
@@ -218,7 +217,7 @@ def hosp_hover(p):
     return "<br>".join(lines)
 
 def hospital_traces(feats, common):
-    """Two traces (with / without A&E), each its own legend entry, plus labels for emergency roles."""
+    """Two traces (with / without A&E), each its own legend entry; emergency role is in the hover."""
     out = []
     for has_ae, name in [(True, "Hospitals with 24/7 A&E (large ●)"), (False, "Hospitals without A&E (small ●)")]:
         fs = [f for f in feats if (f["properties"].get("label") in HOSP_AE_LABELS) == has_ae]
@@ -226,14 +225,6 @@ def hospital_traces(feats, common):
             lon=[f["geometry"]["coordinates"][0] for f in fs], lat=[f["geometry"]["coordinates"][1] for f in fs],
             mode="markers", marker=dict(size=HOSP_SIZE[has_ae], color=COLOUR["hosp"], opacity=0.95 if has_ae else 0.8),
             hovertext=[hosp_hover(f["properties"]) for f in fs], **{**common, "name": name}))
-    for lab, size in ROLE_LABEL_SIZE.items():
-        fs = [f for f in feats if f["properties"].get("label") == lab]
-        if fs:
-            out.append(go.Scattermapbox(
-                lon=[f["geometry"]["coordinates"][0] for f in fs], lat=[f["geometry"]["coordinates"][1] for f in fs],
-                mode="text", text=[f"    {lab}" for f in fs], textposition="middle right",
-                textfont=dict(size=size, color=COLOUR["hosp"]), hovertext=[hosp_hover(f["properties"]) for f in fs],
-                **{**common, "name": f"Hospital role label: {lab}"}))
     return out
 
 zoom_buttons = [dict(label=v, method="relayout",
@@ -377,7 +368,7 @@ hfig.show()
 ## Notes on the data
 - Boundaries come from the ONS Open Geography Portal (generalised, clipped versions), data.police.uk and Bradford Council open data. They were downloaded on 7 December 2026 and filtered to West Yorkshire. Shapes are simplified further for the web (5–80 m), so don't use these maps for exact address-level work. Basemap © OpenStreetMap contributors, shown in greyscale.
 - **GP practices**: active GP practices from the NHS England Organisation Data Service (ORD API, role "GP practice"), placed at the postcode centroid of the main site using the ONS postcode lookup (NSPL, Aug 2026). Branch surgeries are not included.
-- **Hospitals**: NHS sites come from ERIC 2024/25 (NHS England's estates return), for the West Yorkshire trusts' hospitals and inpatient units. ERIC gives the owning trust, its **trust type** (Acute – Teaching / Large / Small, Mental Health and Learning Disability, Community, Care Trust: the classification explained by the [Bennett Institute](https://www.bennett.ox.ac.uk/blog/2026/04/understanding-nhs-trust-types/)) and the site type. Large circles are hospitals with a 24/7 consultant-led A&E; small circles have no A&E. Trust type and site type are shown in the hover. Labels show emergency roles from the West Yorkshire Major Trauma Network and trust A&E pages, checked Dec 2026: **MTC** major trauma centre (Leeds General Infirmary, adults and children), **TU** trauma unit; the other sites with A&E are St James's, Calderdale Royal and Dewsbury. **UTC** marks an urgent treatment centre at a hospital site. Dewsbury's formal A&E type was not confirmed; its highest-acuity patients go to Pinderfields.
+- **Hospitals**: NHS sites come from ERIC 2024/25 (NHS England's estates return), for the West Yorkshire trusts' hospitals and inpatient units. ERIC gives the owning trust, its **trust type** (Acute – Teaching / Large / Small, Mental Health and Learning Disability, Community, Care Trust: the classification explained by the [Bennett Institute](https://www.bennett.ox.ac.uk/blog/2026/04/understanding-nhs-trust-types/)) and the site type. Large circles are hospitals with a 24/7 consultant-led A&E; small circles have no A&E. Trust type and site type are shown in the hover. The hover shows each site's emergency role, from the West Yorkshire Major Trauma Network and trust A&E pages (checked Dec 2026): major trauma centre (Leeds General Infirmary, adults and children), trauma unit (Bradford Royal Infirmary, Airedale, Huddersfield Royal Infirmary, Pinderfields), other 24/7 A&E (St James's, Calderdale Royal, Dewsbury) or urgent treatment centre at a hospital site (Pontefract, Wharfedale). Dewsbury's formal A&E type was not confirmed; its highest-acuity patients go to Pinderfields.
 - **GP branch surgeries, community pharmacies, NHS dental practices, care homes**: active organisations in the NHS ODS register (roles BRANCH SURGERY, PHARMACY, GENERAL DENTAL PRACTICE and CARE HOME), placed at their postcode centroid. Dental practices are NHS contracts only. Care homes come from ODS (sourced from CQC registrations) and have no bed numbers or ratings; the CQC API needs a subscription key.
 - **Urgent care / walk-in**: ODS walk-in centres plus West Yorkshire trust sites named urgent treatment, urgent care, walk-in or minor injuries. ODS lists only a few, so this layer is **incomplete**; emergency departments are on the hospitals layer.
 - **Police stations**: the station / contact location published for each West Yorkshire Police neighbourhood team on data.police.uk (19 sites), placed by postcode.

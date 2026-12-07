@@ -149,6 +149,28 @@ import json, urllib.request, datetime
 PUB_CACHE = os.path.join(OUT, "arcgis_item_dates.json")
 pub_cache = json.load(open(PUB_CACHE)) if os.path.exists(PUB_CACHE) else {}
 
+# Overview ("about") pages for each source, rather than the raw download / API links
+OVERVIEW = {
+    "data.police.uk/api/west-yorkshire/neighbourhoods": "https://data.police.uk/about/#neighbourhoods",
+    "directory.spineservices.nhs.uk": "https://digital.nhs.uk/services/organisation-data-service",
+    "files.digital.nhs.uk": "https://digital.nhs.uk/data-and-information/publications/statistical/estates-returns-information-collection",
+    "ea-edubase-api-prod": "https://get-information-schools.service.gov.uk/Downloads",
+}
+
+def overview_link(item, url, m):
+    """Landing page for a layer: the ONS Geoportal / Bradford hub dataset page, or the source's overview page."""
+    if item and "6BsumkdKnml1ntNV" in url:                 # census 2021 boundaries: ONS alpha geoportal
+        layer = url.rstrip("/").split("/")[-1]
+        return f"https://alpha-ons-geoportal.hub.arcgis.com/datasets/{item}_{layer}/about"
+    if item and "Bradford" in (m.get("source") or "") or "bradford.gov.uk" in url:
+        return f"https://spatialdata-cbmdc.hub.arcgis.com/datasets/{item}/about" if item else url
+    if item:
+        return f"https://geoportal.statistics.gov.uk/datasets/{item}/about"
+    for key, page in OVERVIEW.items():
+        if key in url:
+            return page
+    return url
+
 def source_info(f):
     """Original title, link, and publication / last-updated dates for a boundary file."""
     m = json.load(open(f + ".meta.json")) if os.path.exists(f + ".meta.json") else {}
@@ -162,7 +184,6 @@ def source_info(f):
             except Exception:
                 pub_cache[base] = ""
         item = pub_cache[base]
-    link = f"https://www.arcgis.com/home/item.html?id={item}" if item else (m.get("service_url") or m.get("source_url") or "")
     pub, upd = m.get("published", ""), ""
     if item:
         if item not in pub_cache:
@@ -173,6 +194,7 @@ def source_info(f):
             except Exception:
                 pub_cache[item] = ["", ""]
         pub, upd = pub_cache[item]
+    link = overview_link(item, url or m.get("source_url") or "", m)
     if not pub and m.get("downloaded"):
         upd = f"extract {m['downloaded']}"
     return dict(original_title=m.get("original_title") or m.get("geography", ""), source=m.get("source", ""),
