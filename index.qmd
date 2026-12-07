@@ -9,11 +9,16 @@ execute:
   warning: false
 ---
 
+::: {.callout-warning}
+## Made with AI support
+This dashboard, and the cleaning and preparation of the underlying data, were done with the support of Claude (Anthropic's AI assistant). Check figures and boundaries against the original sources (linked in the table at the bottom of the page) before relying on them.
+:::
+
 Compare the boundaries that different services use across West Yorkshire: census areas, local government, health, police and safety, and Bradford Council layers, including the calculated Bradford family hub catchments. Service locations (GP practices and branch surgeries, hospitals, urgent care, pharmacies, NHS dentists, care homes, schools, family hub sites and police stations) can be shown on top. Each layer is the **most recent** boundary of its geography.
 
 ```{python}
 #| echo: false
-import base64, json, math
+import json, math
 import pandas as pd
 import plotly.graph_objects as go
 from IPython.display import HTML, display
@@ -247,7 +252,14 @@ def map_layout(fig, view, menus, notes, height):
 
 ## Map of service geographies
 
-**Click names in the legend** to switch layers on or off; you can show as many as you like at once. Each geography has its own boundary colour (a colourblind-friendly palette), as shown in the legend. Coarser boundaries are dashed, so where two boundaries run along the same line both colours show. Area names are written on the map for layers with 10 or fewer areas. Hover over a boundary or point to see what it is. Use **Show** for preset combinations and **Zoom to** to focus on a district.
+::: {.callout-tip}
+## How to use the map: quick guide
+- **Click names in the legend** to switch layers on or off; you can show as many as you like at once.
+- Each geography has its own **boundary colour** (a colourblind-friendly palette), as shown in the legend.
+- **Coarser boundaries are dashed**, so where two boundaries run along the same line both colours show.
+- **Hover** over a boundary or point to see what it is.
+- Use **Show** for preset combinations and **Zoom to** to focus on a district.
+:::
 
 ```{python}
 #| echo: false
@@ -314,13 +326,13 @@ sfig.show(config={"scrollZoom": True})
 
 ### How well do the geographies nest?
 
-Only pairs of geographies that are **designed to nest exactly** are shown: smaller areas that are the official building blocks of the larger one, directly or through a chain (for example OA → LSOA → MSOA → district, or district → Sub-ICB → ICB → NHS region). Each cell shows the **% of units in the row geography that sit within a single unit of the column geography**, counting a unit as inside when at least 95% of its area is (the web boundaries are generalised separately, so edges differ slightly). Blank cells are pairs that are not designed to nest, such as wards and constituencies. Only the parts inside West Yorkshire are compared.
+Each cell shows the **% of units in the row geography that sit within a single unit of the column geography**, counting a unit as inside when at least 95% of its area is (the web boundaries are generalised separately, so edges differ slightly). 100% means the row geography stacks cleanly inside the column geography; lower values mean its units are split across boundaries, so figures can't simply be added up from one to the other. Numbers in **bold** are pairs **designed to nest exactly** (the official building blocks, as used on the stacking map above); the rest are measured overlaps only. Only the parts inside West Yorkshire are compared.
 
 ```{python}
 #| echo: false
 # =============================================================================
-# 5. NESTING MATRIX  rows = smaller geography (A), columns = larger geography (B);
-#    only pairs designed to nest (DESIGNED plus the pairs it implies through a chain)
+# 5. NESTING MATRIX  rows = smaller geography (A), columns = larger geography (B); all pairs,
+#    with pairs designed to nest (DESIGNED plus the pairs it implies through a chain) in bold
 # =============================================================================
 parents = {}
 for a, b in DESIGNED:
@@ -330,60 +342,42 @@ def above(a):
     for b in parents.get(a, ()):
         out |= {b} | above(b)
     return out
-designed_pairs = {(a, b) for a in parents for b in above(a)
-                  if a in layers.index and b in layers.index}
-by_units = lambda ids: sorted(ids, key=lambda i: -layers.loc[i, "units"])
-rows = by_units({a for a, _ in designed_pairs})
-cols = by_units({b for _, b in designed_pairs})
-names = {i: f"{layers.loc[i, 'label']} ({layers.loc[i, 'vintage']})" for i in set(rows) | set(cols)}
-M = nest.pivot(index="a", columns="b", values="pct_nested").reindex(index=rows, columns=cols)
-F = nest.pivot(index="a", columns="b", values="median_best_fit").reindex(index=rows, columns=cols)
-M = M.where(pd.DataFrame([[(a, b) in designed_pairs for b in cols] for a in rows], index=rows, columns=cols))
+designed_pairs = {(a, b) for a in parents for b in above(a)}
+morder = (layers.loc[layers.index.isin(set(nest["a"]))]
+                .sort_values("units", ascending=False).index.tolist())
+names = {i: f"{layers.loc[i, 'label']} ({layers.loc[i, 'vintage']})" for i in morder}
+M = nest.pivot(index="a", columns="b", values="pct_nested").reindex(index=morder, columns=morder)
+F = nest.pivot(index="a", columns="b", values="median_best_fit").reindex(index=morder, columns=morder)
 U = layers["units"]
-txt = [[("" if pd.isna(M.loc[a, b]) else f"{M.loc[a, b]:.0f}") for b in cols] for a in rows]
-hov = [[("Not designed to nest" if pd.isna(M.loc[a, b]) else
+def cell(a, b):
+    if a == b:
+        return ""
+    v = f"{M.loc[a, b]:.0f}"
+    return f"<b>{v}</b>" if (a, b) in designed_pairs else v
+txt = [[cell(a, b) for b in morder] for a in morder]
+hov = [[("" if a == b else
          f"<b>{M.loc[a, b]:.1f}%</b> of {layers.loc[a,'label']} ({U[a]:,}) sit within one "
-         f"{layers.loc[b,'label']} unit ({U[b]:,} units)<br>Median best fit: {F.loc[a, b]:.1f}% of area")
-        for b in cols] for a in rows]
-tick = lambda i: f"<span style='color:{COLOUR[i]}'>■</span> {names[i]}"
+         f"{layers.loc[b,'label']} unit ({U[b]:,} units)<br>Median best fit: {F.loc[a, b]:.1f}% of area<br>"
+         + ("<b>Designed to nest exactly</b>" if (a, b) in designed_pairs else "Not designed to nest (measured overlap)"))
+        for b in morder] for a in morder]
+ticks = [f"<span style='color:{COLOUR[i]}'>■</span> {names[i]}" for i in morder]
 hfig = go.Figure(go.Heatmap(
-    z=M.values, x=[tick(i) for i in cols], y=[tick(i) for i in rows], text=txt, texttemplate="%{text}",
-    textfont=dict(size=11), customdata=hov, hovertemplate="%{customdata}<extra></extra>",
+    z=M.values, x=ticks, y=ticks, text=txt, texttemplate="%{text}",
+    textfont=dict(size=10), customdata=hov, hovertemplate="%{customdata}<extra></extra>",
     colorscale=[[0, "#f4f3ef"], [0.5, "#86b6ef"], [0.95, "#2a78d6"], [1, "#0d366b"]], zmin=0, zmax=100,
     colorbar=dict(title="% nested", thickness=12), xgap=1, ygap=1))
-hfig.update_layout(height=640, margin=dict(l=10, r=10, t=30, b=10), font=dict(color=INK),
+hfig.update_layout(height=820, margin=dict(l=10, r=10, t=30, b=10), font=dict(color=INK),
                    xaxis=dict(title="…sits within one unit of (larger geography)", side="top", tickangle=-45),
                    yaxis=dict(title="Units of (smaller geography)…", autorange="reversed"),
-                   plot_bgcolor="#f4f3ef")
+                   plot_bgcolor="white")
 hfig.show()
-```
-
-```{python}
-#| echo: false
-# =============================================================================
-# 6. DOWNLOAD – layer list, nesting table and service points, embedded so the shared HTML works offline
-# =============================================================================
-lt = layers.reset_index()[["id", "group", "label", "vintage", "units", "units_beyond_wy",
-                           "area_in_wy_km2", "note", "source_file"]]
-nt = nest[[(a, b) in designed_pairs for a, b in zip(nest["a"], nest["b"])]]
-nt = nt.assign(a_label=nest["a"].map(lambda i: names.get(i, i)), b_label=nest["b"].map(lambda i: names.get(i, i)))
-pt = pd.DataFrame([dict(layer=layers.loc[i, "label"], **{k: v for k, v in f["properties"].items()},
-                        lon=f["geometry"]["coordinates"][0], lat=f["geometry"]["coordinates"][1])
-                   for i in pts for f in geo[i]["features"]])
-def btn(df, fname, text):
-    b64 = base64.b64encode(df.to_csv(index=False).encode()).decode()
-    return (f'<a class="btn btn-primary me-2 mb-2" download="{fname}" '
-            f'href="data:text/csv;base64,{b64}">{text}</a>')
-HTML(btn(lt, "west_yorkshire_geography_layers.csv", "Download the layer list (CSV)")
-     + btn(nt, "west_yorkshire_geography_nesting.csv", "Download the nesting table (CSV)")
-     + btn(pt, "west_yorkshire_service_locations.csv", "Download service locations (CSV)"))
 ```
 
 ::: {.callout-note collapse="true"}
 ## Notes on the data
 - Boundaries come from the ONS Open Geography Portal (generalised, clipped versions), data.police.uk and Bradford Council open data. They were downloaded on 7 December 2026 and filtered to West Yorkshire. Shapes are simplified further for the web (5–80 m), so don't use these maps for exact address-level work. Basemap © OpenStreetMap contributors, shown in greyscale.
 - **GP practices**: active GP practices from the NHS England Organisation Data Service (ORD API, role "GP practice"), placed at the postcode centroid of the main site using the ONS postcode lookup (NSPL, Aug 2026). Branch surgeries are not included.
-- **Hospitals**: NHS sites come from ERIC 2024/25 (NHS England's estates return), for the West Yorkshire trusts' hospitals and inpatient units. ERIC gives the owning trust, its **trust type** (Acute – Teaching / Large / Small, Mental Health and Learning Disability, Community, Care Trust: the classification explained by the [Bennett Institute](https://www.bennett.ox.ac.uk/blog/2026/04/understanding-nhs-trust-types/)) and the site type. Large circles are hospitals with a 24/7 consultant-led A&E; small circles have no A&E. Trust type and site type are shown in the hover. Labels show emergency roles from the West Yorkshire Major Trauma Network and trust A&E pages, checked Dec 2026: **MTC** major trauma centre (Leeds General Infirmary, adults and children), **TU** trauma unit, (other sites with A&E: St James's, Calderdale Royal and Dewsbury), **UTC** urgent treatment centre at a hospital site. Dewsbury's formal A&E type was not confirmed; its highest-acuity patients go to Pinderfields.
+- **Hospitals**: NHS sites come from ERIC 2024/25 (NHS England's estates return), for the West Yorkshire trusts' hospitals and inpatient units. ERIC gives the owning trust, its **trust type** (Acute – Teaching / Large / Small, Mental Health and Learning Disability, Community, Care Trust: the classification explained by the [Bennett Institute](https://www.bennett.ox.ac.uk/blog/2026/04/understanding-nhs-trust-types/)) and the site type. Large circles are hospitals with a 24/7 consultant-led A&E; small circles have no A&E. Trust type and site type are shown in the hover. Labels show emergency roles from the West Yorkshire Major Trauma Network and trust A&E pages, checked Dec 2026: **MTC** major trauma centre (Leeds General Infirmary, adults and children), **TU** trauma unit; the other sites with A&E are St James's, Calderdale Royal and Dewsbury. **UTC** marks an urgent treatment centre at a hospital site. Dewsbury's formal A&E type was not confirmed; its highest-acuity patients go to Pinderfields.
 - **GP branch surgeries, community pharmacies, NHS dental practices, care homes**: active organisations in the NHS ODS register (roles BRANCH SURGERY, PHARMACY, GENERAL DENTAL PRACTICE and CARE HOME), placed at their postcode centroid. Dental practices are NHS contracts only. Care homes come from ODS (sourced from CQC registrations) and have no bed numbers or ratings; the CQC API needs a subscription key.
 - **Urgent care / walk-in**: ODS walk-in centres plus West Yorkshire trust sites named urgent treatment, urgent care, walk-in or minor injuries. ODS lists only a few, so this layer is **incomplete**; emergency departments are on the hospitals layer.
 - **Police stations**: the station / contact location published for each West Yorkshire Police neighbourhood team on data.police.uk (19 sites), placed by postcode.
@@ -391,7 +385,8 @@ HTML(btn(lt, "west_yorkshire_geography_layers.csv", "Download the layer list (CS
 - **Bradford family hubs**: the 4 catchments are **calculated, not official**: a tessellation of 208 postcode samples checked against Bradford Council's postcode tool (generated 24 Nov 2026; about 83–85% accurate near the edges between hubs, and they spill slightly beyond the district edge). Use the council's postcode checker for a definitive lookup. Sites are the 32 family hub and wider service delivery locations listed on the council website.
 - Each layer is the **latest vintage** of its geography (shown in brackets in the legend and in the table below). Older vintages are kept in the source project.
 - Larger units are kept whole, so some extend beyond West Yorkshire. For example, the West Yorkshire ICB and the Bradford District & Craven Sub-ICB include Craven (North Yorkshire), and the region and NHS England region cover much more. GP practices and hospitals include Craven, matching the Bradford District & Craven health footprint. The nesting matrix compares only the parts inside West Yorkshire.
-- Nesting is shown only for geographies designed to nest exactly (see `DESIGNED` in this page's code). It uses generalised boundaries, so a unit counts as "within" when at least 95% of its area is.
+- The stacking map shows only geographies designed to nest exactly (see `DESIGNED` in this page's code); the nesting matrix shows the measured overlap for every pair, with designed pairs in bold. It uses generalised boundaries, so a unit counts as "within" when at least 95% of its area is.
+- Parishes only cover the parished parts of West Yorkshire (mostly rural and small-town areas; the urban cores have none), so their scores against other layers are low.
 - To add or update layers, add the boundary files, edit `LAYERS` / `CHAINS` in `scripts/make_geography_layers.py`, run it (and `scripts/fetch_service_points.py` for new service locations) in the source project, copy its output into `data/`, then re-render.
 :::
 
